@@ -14,3 +14,14 @@ export type {
   TraceRecord,
   TraceStore,
 } from './types.js'
+export {
+  loadPlayback,
+  PlaybackUnsupportedStoreError,
+  type LoadPlaybackOptions,
+  type Playback,
+  type PlaybackRun,
+  type PlaybackStep,
+  type PlaybackWarning,
+  type StateView,
+  type UnknownReason,
+} from './playback.js'
