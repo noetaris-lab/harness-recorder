@@ -183,6 +183,57 @@ Playback needs every run's starting state, which only the session store has (`lo
 With a store that has no `loadHistory`, `loadPlayback` throws `PlaybackUnsupportedStoreError`
 before reading anything.
 
+### Playing back from another process
+
+The quick start records and plays back in one process. In practice playback usually runs
+somewhere else: a support tool, a CLI, another machine. `loadPlayback` does not need the agent,
+the recorder or the objects they were given — only stores that read the **same storage**. Create
+new store instances that point at it:
+
+```
+ process A (runs the agent)                       process B (plays back)
+ ──────────────────────────                       ──────────────────────
+ createRecorder(new LocalFileTraceStore({ dir }))  new LocalFileTraceStore({ dir })   same dir
+ h.store({ session: new PostgresSessionStore(…) }) new PostgresSessionStore(…)        same database
+              │                                                │
+              └──────────────▶  files / database  ◀────────────┘
+```
+
+```typescript
+// process B
+import { LocalFileTraceStore, loadPlayback } from '@noetaris/harness-recorder'
+import { PostgresSessionStore } from '@noetaris/harness-store-postgres'
+import { schema } from './my-agent/harness.js'   // the agent's own schema, for its reducers
+
+const playback = await loadPlayback({
+  traceStore: new LocalFileTraceStore({ dir: '/shared/traces' }),
+  sessionStore: new PostgresSessionStore({ pool }),
+  agentId: 'notes',
+  sessionId,
+  schema,
+  version: process.env.GIT_SHA,
+})
+```
+
+Where each store can be read from:
+
+| Store | Same process | Another process, same machine | Another machine |
+|---|---|---|---|
+| `InMemoryTraceStore`, `InMemorySessionStore` | yes | no | no |
+| `LocalFileTraceStore`, `LocalFileSessionStore` | yes | yes (same `dir`) | only through a shared volume |
+| `@noetaris/harness-store-postgres` (session store) | yes | yes | yes |
+| `@noetaris/harness-store-redis` (session store) | no playback (no `loadHistory`) | — | — |
+| your own `TraceStore` | as its storage allows | | |
+
+There is no database-backed trace store yet. To play back from another machine, share the trace
+directory or implement `TraceStore` (two methods) over your own storage.
+
+- **The schema comes from the agent's code.** Process B imports the same `schema` object the
+  harness was created with. Pass `version` on both sides to be warned when the code differs.
+- **Records still buffered in process A are not visible.** Process A writes in the background;
+  B sees what has been written so far. A run that is still going, or whose process died, has no
+  `end` and may have fewer steps than it ran.
+
 ### Runs and steps
 
 | Field | What it is |
