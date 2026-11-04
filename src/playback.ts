@@ -44,9 +44,10 @@ export interface PlaybackRun {
   readonly stored?: {
     /** From the run's first row. */
     readonly initialState: Record<string, unknown>
-    /** From the run's last row (an answered interrupt adds a row). */
+    /** From the run's last row (a checkpoint or an answered interrupt adds a row). */
     readonly finalState: Record<string, unknown>
     readonly step?: StoredRun['step']
+    /** `'running'`: the last row is a checkpoint, so the run did not settle in the store. `finalState` and `step` are that checkpoint's, and the run may have gone further. */
     readonly phase: StoredRun['phase']
     readonly signal?: string
     readonly rows: number
@@ -366,7 +367,8 @@ export async function loadPlayback(options: LoadPlaybackOptions): Promise<Playba
     const { end } = rebuildRun(inputOf(run.index), schema, warnings)
     // A gap no later step of the run picked up lost records at its end: the rebuilt end is not the real one.
     const trailingGap = traced.get(run.runId)?.gapPending === true
-    if (run.end === undefined || run.stored === undefined || run.level !== 'record' || run.steps.from === run.steps.to || trailingGap) continue
+    // A last row that is a checkpoint is older than the run's end: there is nothing to compare it with.
+    if (run.end === undefined || run.stored === undefined || run.stored.phase === 'running' || run.level !== 'record' || run.steps.from === run.steps.to || trailingGap) continue
     if (!end.known) continue
     const stored = domainOf(run.stored.finalState)
     const keys = [...new Set([...Object.keys(stored), ...Object.keys(end.values)])].filter(k => !sameJson(stored[k], end.values[k])).sort()
