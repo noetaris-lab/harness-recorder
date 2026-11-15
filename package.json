@@ -1,6 +1,6 @@
 {
   "name": "@noetaris/harness-recorder",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Step recorder and trace stores for @noetaris/harness playback",
   "type": "module",
   "repository": {
