@@ -238,7 +238,7 @@ directory or implement `TraceStore` (two methods) over your own storage.
 
 | Field | What it is |
 |---|---|
-| `playback.runs` | every run of the session, in order: its `runId`, stored start and final state, level, version, how it ended, the range of its steps, interrupt answers |
+| `playback.runs` | every run of the session, in order: its `runId`, stored start and final state and the phase of its last stored record (`stored.phase`), level, version, how it ended, the range of its steps, interrupt answers |
 | `playback.steps` | every step attempt of the session, flat, in order: name, `branchPath`, outcome, signal, next, update, error, interrupt |
 | `playback.stateAt(i)` | `{ scope, before, after }`: the state step `i` saw and left |
 | `playback.warnings` | what didn't line up (see below) |
@@ -253,6 +253,22 @@ reducers the same way the loop does. Framework keys (`$error`, `$interrupt`,
   the session was resumed) and the attempt that ran again (with `attemptOf` = the index of the first).
 - **Debug edits.** `setState` changes recorded at `record` level are listed on the next step
   (`patchesBefore`) and applied before it.
+
+### Crashed and continued runs
+
+With `checkpoint: 'step'` (see the core README, "Checkpoints"), the session is saved after every
+finished step, so one run can have several stored records. `run.stored` takes the start state from
+the run's first record and the final state, `step` and `phase` from its last.
+
+- `stored.phase === 'running'`: the last record is a checkpoint. The run did not settle in the
+  store — its process died, or it lost the session to another instance. Its stored final state is
+  the last checkpoint's, and the run may have gone further.
+- No `final-state-mismatch` is reported for such a run: its stored final state is not where the
+  run ended.
+- The next run starts from that checkpoint. The step it runs again is a new step attempt; it is
+  **not** linked by `attemptOf`, which is for interrupted steps only.
+- Records still buffered when the process died are lost, and nothing warns about it: the run has
+  no `end` and may show fewer steps than it ran.
 
 ### When state is unknown
 
@@ -302,6 +318,8 @@ as they were in the run. Without it every update overwrites. A wrong schema show
 - `flush()` waits for a write in progress; a store call that never settles keeps it waiting.
 - Sessions in the Redis session store cannot be played back (no `loadHistory`).
 - Records still buffered when the process exits are lost; call `flush()` before a graceful shutdown.
+  After a crash this is not reported: a run continued from a checkpoint may show fewer steps than
+  it ran.
 
 ## License
 
