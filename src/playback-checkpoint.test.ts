@@ -391,7 +391,7 @@ describe('loadPlayback — a run that ended after its last saved checkpoint', ()
     const pb = await s.play()
 
     // assert
-    expect((outcome.state['$error'] as Error).name).toBe('LeaseExpiredError') // as: $error holds the thrown error
+    expect(outcome.state['$error']).toMatchObject({ name: 'LeaseExpiredError' })
     expect(pb.warnings).toEqual([])
     const run = pb.runs[0]!
     expect(run.stored).toMatchObject({ phase: 'running', step: 'b', rows: 1, finalState: { log: ['a'], n: 1 } })
