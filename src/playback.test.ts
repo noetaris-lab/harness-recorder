@@ -320,6 +320,86 @@ describe('loadPlayback — rebuilt state equals real state', () => {
     await expectMatchesReality(await r.playback(), r.log, r.sessions)
   })
 
+  it('fork whose branches write a key that is not empty in several steps, one branch after an interrupt', async () => {
+    const r = rig((log, store) => twoBranch(log, store, {
+      sy2: async (_s, ctx) => ({ answer: await ctx.interrupt('qy?', 'qy'), shared: ['sy2'] }),
+    }))
+    const first = r.agent.run({ shared: ['start'] }, { sessionId: 's' })
+    await first
+    const outcome = await first.resume('yes', 'qy')
+
+    expect(outcome.state['shared']).toEqual(['start', 'sx1', 'sx2', 'sy1', 'sy2'])
+    await expectMatchesReality(await r.playback(), r.log, r.sessions)
+  })
+
+  it('nested fork whose inner branches and outer sibling write a key that is not empty', async () => {
+    const r = rig(nested)
+    const outcome = await r.agent.run({ shared: ['start'] }, { sessionId: 's' })
+
+    expect(outcome.state['shared']).toEqual(['start', 'si1', 'si2', 'sx', 'sy'])
+    await expectMatchesReality(await r.playback(), r.log, r.sessions)
+  })
+
+  it('a debug patch in a branch on a key its sibling also writes', async () => {
+    const r = rig(twoBranch)
+    const dbg = r.agent.debug({ shared: ['start'] }, { sessionId: 's' })
+    await dbg.current
+    await dbg.next()
+    await dbg.stepInto()
+    await dbg.next()
+    dbg.setState({ shared: ['edited'] })
+    await dbg.continueAll()
+    const outcome = await dbg.done
+
+    expect(outcome.state['shared']).toEqual(['start', 'edited', 'sx2', 'sy1', 'sy2'])
+    await expectMatchesReality(await r.playback(), r.log, r.sessions)
+  })
+
+  it('a branch update that is not plain JSON data: the join folds that branch\'s whole value', async () => {
+    const r = rig((log, store) => twoBranch(log, store, {
+      sx1: async () => ({ xs: ['sx1'], shared: ['sx1', undefined] }),
+    }))
+    const outcome = await r.agent.run({ shared: ['start'] }, { sessionId: 's' })
+
+    // x's whole value as one update (it holds the start value again), then y's updates
+    expect(outcome.state['shared']).toEqual(['start', 'start', 'sx1', undefined, 'sx2', 'sy1', 'sy2'])
+    await expectMatchesReality(await r.playback(), r.log, r.sessions)
+  })
+
+  it('a fork resumed from a row saved without the branches\' writes', async () => {
+    /** Saves fork cursors the way a core version that did not record writes did. */
+    class NoWritesStore extends InMemorySessionStore {
+      override async save(...args: Parameters<InMemorySessionStore['save']>): Promise<void> {
+        const [agentId, sessionId, run, ...rest] = args
+        const step = run.step
+        const stripped = typeof step === 'object' && step !== null
+          ? { ...run, step: { ...step, branches: step.branches.map(({ writes: _writes, ...branch }) => branch) } }
+          : run
+        return super.save(agentId, sessionId, stripped as StoredRun, ...rest) // as: a fork cursor without the optional writes is still a cursor
+      }
+    }
+    const r = rig((log, store) => twoBranch(log, store, {
+      sy2: async (_s, ctx) => ({ answer: await ctx.interrupt('qy?', 'qy'), shared: ['sy2'] }),
+    }), { sessions: new NoWritesStore() })
+    await r.agent.run({ shared: ['start'] }, { sessionId: 's' })
+    const outcome = await createAgent('ag', twoBranch(r.log, r.sessions, {
+      sy2: async (_s, ctx) => ({ answer: await ctx.interrupt('qy?', 'qy'), shared: ['sy2'] }),
+    }), {}, { observer: r.rec }).resume('yes', 's', 'qy')
+
+    // both branches had written the key before the save: each folds its whole value
+    expect(outcome.state['shared']).toEqual(['start', 'start', 'sx1', 'sx2', 'start', 'sy1', 'sy2'])
+    await expectMatchesReality(await r.playback(), r.log, r.sessions)
+  })
+
+  it('nested fork whose inner branch has an update that is not plain JSON data, with an outer sibling writing the key', async () => {
+    const r = rig((log, store) => nested(log, store, async () => ({ i2s: ['si2'], shared: ['si2', undefined] })))
+    const outcome = await r.agent.run({ shared: ['start'] }, { sessionId: 's' })
+
+    // inner join: start, si1, then i2's whole value; the outer join folds x's whole value, then sy
+    expect(outcome.state['shared']).toEqual(['start', 'start', 'si1', 'start', 'si2', undefined, 'sx', 'sy'])
+    await expectMatchesReality(await r.playback(), r.log, r.sessions)
+  })
+
   it('nested fork whose keys reach the outer state', async () => {
     const r = rig(nested)
     await r.agent.run({}, { sessionId: 's' })

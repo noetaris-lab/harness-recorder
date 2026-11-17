@@ -249,6 +249,17 @@ reducers the same way the loop does. Framework keys (`$error`, `$interrupt`,
 
 - **Forks.** A step inside a fork branch is shown in its branch's own state: `scope` is its
   branch path (`[]` at the top level). The fork step's `after` is the state after the join; for a fork that paused or failed it equals its `before`.
+  The join is rebuilt by the loop's rule: a key one branch wrote takes that branch's value; a key
+  several branches wrote gets each branch's recorded updates folded in with its reducer, branch
+  after branch in declaration order. When a branch returned an update for the key that is not
+  plain JSON data, the loop folds that branch's whole value of the key instead; the recorder notes
+  those keys on the branch step's record (`nonJsonKeys`) so playback does the same. In a nested
+  fork, a branch that holds an inner fork is folded by its whole value too when one of the inner
+  branches was.
+  This rule needs the `@noetaris/harness` version that saves `BranchCursor.writes` in a paused
+  fork's cursor, for recording and for playback. With an older core, or for a session an older
+  core recorded, playback reports a false `final-state-mismatch` for a fork whose branches wrote
+  a reducer key that was not empty before the fork.
 - **Interrupts.** A step that interrupts appears twice: the attempt that paused (with `answer` once
   the session was resumed) and the attempt that ran again (with `attemptOf` = the index of the first).
 - **Debug edits.** `setState` changes recorded at `record` level are listed on the next step

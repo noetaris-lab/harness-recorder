@@ -10,6 +10,7 @@ import type {
   StepRecord,
   TraceStore,
 } from './types.js'
+import { isPlainJson } from './plain-json.js'
 import { createWriter } from './writer.js'
 
 /** Buffer bound used when neither the option nor `HARNESS_RECORDER_MAX_BUFFERED` gives one. */
@@ -44,6 +45,12 @@ function toJson(value: unknown): Json {
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
+}
+
+/** The keys of a branch step's update whose value is not plain JSON data. */
+function nonJsonKeysOf(update: unknown): string[] {
+  if (typeof update !== 'object' || update === null) return []
+  return Object.entries(update).filter(([, value]) => !isPlainJson(value)).map(([key]) => key)
 }
 
 function recordedError(error: unknown): RecordedError {
@@ -120,10 +127,13 @@ export function createRecorder(store: TraceStore, options: RecorderOptions = {})
       const run = runs.get(ctx.runId)
       if (run === undefined) return
       const content = run.level === 'record'
-      let update: Partial<Pick<StepRecord, 'update' | 'updateError'>> = {}
+      let update: Partial<Pick<StepRecord, 'update' | 'updateError' | 'nonJsonKeys'>> = {}
       if (content && e.update !== undefined) {
         const json = toJson(e.update)
         update = json.ok ? { update: json.value } : { updateError: json.error }
+        // Only a fork join needs these, so only a branch step's update is checked.
+        const nonJsonKeys = ctx.branchPath !== undefined && ctx.branchPath.length > 0 ? nonJsonKeysOf(e.update) : []
+        if (nonJsonKeys.length > 0) update = { ...update, nonJsonKeys }
       }
       let interrupt: Pick<StepRecord, 'interrupt'> = {}
       if (e.interrupt !== undefined) {

@@ -31,6 +31,24 @@ export function domainOf(state: State): State {
 export const isForkCursor = (cursor: Cursor | undefined): cursor is ForkCursor =>
   typeof cursor === 'object' && cursor !== null && cursor.kind === 'fork'
 
+/**
+ * What a branch wrote, tracked like the loop tracks it: every key it wrote, and for the keys with a
+ * reducer the updates a join folds. A key in `touched` with no entry in `writes` has no such list.
+ */
+interface Track {
+  readonly touched: Set<string>
+  readonly writes: Map<string, unknown[]>
+}
+
+/** Notes a write of `key` on `track`: `updates` are what a join folds, `undefined` when no list of updates describes the write. */
+function recordWrite(track: Track | undefined, key: string, updates: readonly unknown[] | undefined): void {
+  if (track === undefined) return
+  if (updates === undefined) track.writes.delete(key)
+  else if (!track.touched.has(key)) track.writes.set(key, [...updates])
+  else track.writes.get(key)?.push(...updates)
+  track.touched.add(key)
+}
+
 const lost = (reason: UnknownReason): Cur => ({ known: false, reason })
 const view = (cur: Cur): StateView => (cur.known ? { known: true, values: copy(cur.values) } : cur)
 /** One string per scope (`[]` is the top level). */
@@ -79,7 +97,7 @@ export function rebuildRun(run: RunInput, schema: Schema, warnings: PlaybackWarn
     warnings.push({ kind, runIndex: run.runIndex, stepIndex: step.index, message })
   }
 
-  function applyUpdate(cur: Cur, step: PlaybackStep): Cur {
+  function applyUpdate(cur: Cur, step: PlaybackStep, track: Track | undefined): Cur {
     if (!cur.known) return cur
     if (step.updateError !== undefined) return lost('update-error')
     if (step.update === undefined) return cur
@@ -87,7 +105,9 @@ export function rebuildRun(run: RunInput, schema: Schema, warnings: PlaybackWarn
     for (const [key, value] of Object.entries(copy(step.update) as State)) { // as: an update is a JSON object
       if (FRAMEWORK_KEYS.has(key)) continue
       const reduce = schema[key]?.reduce
-      if (reduce === undefined) { values[key] = value; continue }
+      if (reduce === undefined) { values[key] = value; recordWrite(track, key, undefined); continue }
+      // Noted first, as a copy: a reducer may keep the update and change it later.
+      recordWrite(track, key, [copy(value)])
       try {
         values[key] = reduce(values[key], value)
       } catch (err) {
@@ -95,14 +115,17 @@ export function rebuildRun(run: RunInput, schema: Schema, warnings: PlaybackWarn
         return lost('reducer-error')
       }
     }
+    // The loop keeps no list of updates for a key that got an update that is not plain JSON data.
+    for (const key of step.nonJsonKeys ?? []) recordWrite(track, key, undefined)
     return cur
   }
 
-  function applyPatches(cur: Cur, step: PlaybackStep): Cur {
+  function applyPatches(cur: Cur, step: PlaybackStep, track: Track | undefined): Cur {
     if (step.patchesBefore.length === 0 || !cur.known) return cur
     for (const patch of step.patchesBefore) {
       if (patch.patch === undefined || patch.before !== step.step) return lost('patch-error')
       Object.assign(cur.values, copy(patch.patch))
+      for (const key of Object.keys(patch.patch)) recordWrite(track, key, undefined)
     }
     return cur
   }
@@ -110,9 +133,10 @@ export function rebuildRun(run: RunInput, schema: Schema, warnings: PlaybackWarn
   /**
    * Replays the steps of one scope (`path`), starting from `state`. Records of deeper scopes are
    * collected until the step of this scope that ends their fork; `resume` is the fork cursor this
-   * scope continues from, used by its first fork node.
+   * scope continues from, used by its first fork node. `track` collects what the scope wrote when
+   * it is a branch whose fork will be folded.
    */
-  function replayScope(path: readonly string[], steps: readonly PlaybackStep[], state: Cur, resume: Cursor | 'unknown' | undefined): Cur {
+  function replayScope(path: readonly string[], steps: readonly PlaybackStep[], state: Cur, resume: Cursor | 'unknown' | undefined, track?: Track): Cur {
     let cur = state
     let pending: PlaybackStep[] = []
     let firstOwn = true
@@ -121,7 +145,7 @@ export function rebuildRun(run: RunInput, schema: Schema, warnings: PlaybackWarn
     for (const step of steps) {
       if (scopeKey(step.branchPath) !== own) { pending.push(step); continue }
 
-      let before: Cur = step.afterGap ? lost('gap') : applyPatches(cur, step)
+      let before: Cur = step.afterGap ? lost('gap') : applyPatches(cur, step, track)
       let beforeView: StateView | undefined
       let after: Cur
       const isFirst = firstOwn
@@ -138,12 +162,12 @@ export function rebuildRun(run: RunInput, schema: Schema, warnings: PlaybackWarn
           after = before
         } else {
           if (wanted(step)) beforeView = view(before)
-          after = replayFork(path, step, branchSteps, before, isFirst ? resume : undefined)
+          after = replayFork(path, step, branchSteps, before, isFirst ? resume : undefined, track)
         }
       } else {
         // `before` is not used again, so the update is applied to it in place.
         if (wanted(step)) beforeView = view(before)
-        after = applyUpdate(before, step)
+        after = applyUpdate(before, step, track)
       }
 
       if (beforeView !== undefined) views.set(step.index, { scope: path, before: beforeView, after: view(after) })
@@ -162,13 +186,18 @@ export function rebuildRun(run: RunInput, schema: Schema, warnings: PlaybackWarn
     }
   }
 
-  /** Replays the branches of fork node `node` from `outer`, then folds them like the loop does. */
-  function replayFork(path: readonly string[], node: PlaybackStep, steps: readonly PlaybackStep[], outer: Cur, resume: Cursor | 'unknown' | undefined): Cur {
+  /**
+   * Replays the branches of fork node `node` from `outer`, then folds them like the loop does: a key
+   * one branch wrote takes that branch's value, a key several branches wrote gets each branch's
+   * updates folded in. What the fork wrote is noted on `enclosing`, the track of the branch it is in.
+   */
+  function replayFork(path: readonly string[], node: PlaybackStep, steps: readonly PlaybackStep[], outer: Cur, resume: Cursor | 'unknown' | undefined, enclosing: Track | undefined): Cur {
     const prior = isForkCursor(resume) && resume.fork === node.step ? resume : undefined
     const noBranchState = resume === 'unknown'
     const names = node.fork?.branches.map(b => b.name) ?? [...new Set(steps.map(s => s.branchPath![path.length]!))]
 
     const ends = new Map<string, Cur>()
+    const tracks = new Map<string, Track>()
     for (const name of names) {
       const branchPath = [...path, name]
       const own = steps.filter(s => s.branchPath![path.length] === name)
@@ -178,7 +207,13 @@ export function rebuildRun(run: RunInput, schema: Schema, warnings: PlaybackWarn
       else if (saved !== undefined) start = { known: true, values: domainOf(saved.state) }
       else start = outer.known ? { known: true, values: copy(outer.values) } : outer
       const nestedResume = saved?.status === 'paused' && isForkCursor(saved.cursor) ? saved.cursor : undefined
-      ends.set(name, saved?.status === 'done' ? start : replayScope(branchPath, own, start, nestedResume))
+      // A saved branch goes on from what it had written when it was saved.
+      const track: Track = {
+        touched: new Set(saved?.touchedKeys ?? []),
+        writes: new Map(Object.entries(saved?.writes ?? {}).map(([key, updates]) => [key, jsonCopy([...updates])])),
+      }
+      tracks.set(name, track)
+      ends.set(name, saved?.status === 'done' ? start : replayScope(branchPath, own, start, nestedResume, track))
     }
 
     if (noBranchState) return lost('no-branch-state')
@@ -193,20 +228,26 @@ export function rebuildRun(run: RunInput, schema: Schema, warnings: PlaybackWarn
       if (!end.known) return end
       for (const key of b.touchedKeys) {
         if (FRAMEWORK_KEYS.has(key)) continue
+        const reduce = schema[key]?.reduce
+        const written = tracks.get(b.name)?.writes.get(key)
         if (owners.get(key)! > 1) {
-          const reduce = schema[key]?.reduce
           if (reduce === undefined) {
             warn('missing-reducer', node, `"${key}" is written by several branches of "${node.step}" but the schema has no reducer for it`)
             return lost('missing-reducer')
           }
+          // A key without a list of updates gives the branch's whole value as one update.
+          const updates = written ?? [end.values[key]]
           try {
-            values[key] = reduce(values[key], copy(end.values[key]))
+            for (const update of updates) values[key] = reduce(values[key], copy(update))
           } catch (err) {
             warn('reducer-error', node, `reducer of "${key}" threw: ${err instanceof Error ? err.message : String(err)}`)
             return lost('reducer-error')
           }
+          // A branch folded whole leaves the enclosing branch without a list too, as in the loop.
+          recordWrite(enclosing, key, written !== undefined ? jsonCopy(written) : undefined)
         } else {
           values[key] = copy(end.values[key])
+          recordWrite(enclosing, key, reduce !== undefined ? written : undefined)
         }
       }
     }

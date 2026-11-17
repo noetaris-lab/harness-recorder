@@ -88,6 +88,12 @@ export interface PlaybackStep {
   }
   readonly update?: unknown
   readonly updateError?: string
+  /**
+   * On a fork branch's step: the keys of its update whose value is not plain JSON data (it changes
+   * in a JSON round trip, or cannot be written at all). The loop keeps no list of updates for such
+   * a key in that branch, and a join folds the branch's whole value of it.
+   */
+  readonly nonJsonKeys?: readonly string[]
   /** Debug patches applied just before this step, in order. */
   readonly patchesBefore: readonly PatchRecord[]
   /** Records were lost just before this step. */
