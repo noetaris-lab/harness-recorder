@@ -38,6 +38,7 @@
       "esbuild"
     ]
   },
+  "dependencies": {},
   "peerDependencies": {
     "@noetaris/harness": ">=0.12.0"
   },
