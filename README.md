@@ -16,7 +16,7 @@ pnpm add @noetaris/harness-recorder
 Peer dependency:
 
 ```bash
-pnpm add @noetaris/harness   # 0.11.0 or later
+pnpm add @noetaris/harness   # 0.14.0 or later
 ```
 
 Playback also needs a session store that implements `loadHistory` (see [Playback](#loadplayback)).
