@@ -17,7 +17,7 @@ import {
 
 type State = Record<string, unknown>
 type Interrupt = (prompt: unknown, id?: string) => Promise<unknown>
-type Ctx = { interrupt: Interrupt }
+type Ctx = { interrupt: Interrupt; signal?: AbortSignal }
 type Run = (s: State, ctx: Ctx) => Promise<State>
 
 interface Entry { readonly step: string; readonly state: State }
@@ -217,6 +217,18 @@ function asking(log: Entry[], store: SessionStore) {
 }
 
 const interruptingRun = (id: string): Run => async (_s, ctx) => ({ answer: await ctx.interrupt(`${id}?`, id) })
+
+/** On its first call, calls `entered` and waits until the run is stopped, then throws the abort; later calls run `ok`. */
+function stoppedOnce(entered: () => void, ok: Run): Run {
+  let calls = 0
+  return async (s, ctx) => {
+    if (calls++ > 0) return ok(s, ctx)
+    entered()
+    return new Promise<State>((_resolve, reject) => {
+      ctx.signal!.addEventListener('abort', () => reject(ctx.signal!.reason), { once: true })
+    })
+  }
+}
 
 /** Throws on its first call only. */
 function failsOnce(ok: Run): Run {
@@ -449,6 +461,51 @@ describe('loadPlayback — rebuilt state equals real state', () => {
     expect(attempts).toHaveLength(2)
     expect(attempts[0]!.answer).toEqual({ response: 'yes' })
     expect(attempts[1]!.attemptOf).toBe(attempts[0]!.index)
+  })
+
+  it('a top-level step cut by stop(), then run again', async () => {
+    // arrange
+    let entered!: () => void
+    const reached = new Promise<void>(resolve => { entered = resolve })
+    const r = rig((log, store) => linear(log, store, stoppedOnce(() => entered(), async () => ({ log: ['a'], n: 1 }))))
+    const first = r.agent.run({}, { sessionId: 's' })
+    await reached
+    first.stop()
+    expect((await first).signal).toBeNull()
+    await r.agent.run({}, { sessionId: 's' })
+
+    // act
+    const pb = await r.playback()
+
+    // assert
+    await expectMatchesReality(pb, r.log, r.sessions)
+    const attempts = pb.steps.filter(s => s.step === 'a')
+    expect(attempts.map(s => [s.runIndex, s.outcome])).toEqual([[0, 'stopped'], [1, 'ok']])
+    expect(attempts[1]!.attemptOf).toBe(attempts[0]!.index)
+  })
+
+  it('a branch step cut by stop(), then run again', async () => {
+    // arrange
+    let entered!: () => void
+    const reached = new Promise<void>(resolve => { entered = resolve })
+    const r = rig((log, store) => twoBranch(log, store, { sy2: stoppedOnce(() => entered(), branchRun('ys', 'sy2')) }))
+    const first = r.agent.run({}, { sessionId: 's' })
+    await reached
+    first.stop()
+    expect((await first).signal).toBeNull()
+    await r.agent.run({}, { sessionId: 's' })
+
+    // act
+    const pb = await r.playback()
+
+    // assert
+    await expectMatchesReality(pb, r.log, r.sessions)
+    const attempts = pb.steps.filter(s => s.step === 'sy2')
+    expect(attempts.map(s => [s.runIndex, s.outcome])).toEqual([[0, 'stopped'], [1, 'ok']])
+    expect(attempts[1]!.attemptOf).toBe(attempts[0]!.index)
+    const fans = pb.steps.filter(s => s.step === 'fan')
+    expect(fans.map(s => s.outcome)).toEqual(['stopped', 'ok'])
+    expect(fans[1]!.attemptOf).toBe(fans[0]!.index)
   })
 
   it('a step error, then a run that goes on', async () => {

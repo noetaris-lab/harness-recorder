@@ -100,7 +100,7 @@ export interface PlaybackStep {
   readonly afterGap: boolean
   /** On an interrupted attempt that was answered. */
   readonly answer?: { readonly response: unknown }
-  /** On the re-run of an interrupted step: the index of that interrupted attempt. */
+  /** On the re-run of a step that was interrupted or stopped: the index of that earlier attempt. */
   readonly attemptOf?: number
 }
 
@@ -337,7 +337,7 @@ export async function loadPlayback(options: LoadPlaybackOptions): Promise<Playba
     }
   }
 
-  // re-runs of interrupted steps, and the rebuild inputs
+  // re-runs of interrupted and stopped steps, and the rebuild inputs
   for (const run of runs) {
     let resume: Cursor | 'unknown' | undefined
     if (run.resumedFrom !== undefined) {
@@ -345,8 +345,9 @@ export async function loadPlayback(options: LoadPlaybackOptions): Promise<Playba
       if (prev?.stored === undefined) resume = 'unknown'
       else if (isForkCursor(prev.stored.step)) resume = prev.stored.step
       if (prev !== undefined) {
-        const interrupted = steps.slice(prev.steps.from, prev.steps.to).filter(s => s.outcome === 'interrupt')
-        for (const attempt of interrupted) {
+        // A step that paused on an interrupt or was cut by a stop runs again in the next run.
+        const paused = steps.slice(prev.steps.from, prev.steps.to).filter(s => s.outcome === 'interrupt' || s.outcome === 'stopped')
+        for (const attempt of paused) {
           for (let i = run.steps.from; i < run.steps.to; i++) {
             const st = steps[i]!
             if (st.step === attempt.step && scopeKey(st.branchPath) === scopeKey(attempt.branchPath)) {

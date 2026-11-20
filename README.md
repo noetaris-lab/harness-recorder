@@ -262,6 +262,9 @@ reducers the same way the loop does. Framework keys (`$error`, `$interrupt`,
   a reducer key that was not empty before the fork.
 - **Interrupts.** A step that interrupts appears twice: the attempt that paused (with `answer` once
   the session was resumed) and the attempt that ran again (with `attemptOf` = the index of the first).
+- **Stops.** A step cut by `handle.stop()` or the caller's signal has `outcome: 'stopped'`, and the
+  session pauses on it. When the next run executes it again, that attempt has `attemptOf` = the index
+  of the stopped one.
 - **Debug edits.** `setState` changes recorded at `record` level are listed on the next step
   (`patchesBefore`) and applied before it.
 
@@ -277,7 +280,7 @@ the run's first record and the final state, `step` and `phase` from its last.
 - No `final-state-mismatch` is reported for such a run: its stored final state is not where the
   run ended.
 - The next run starts from that checkpoint. The step it runs again is a new step attempt; it is
-  **not** linked by `attemptOf`, which is for interrupted steps only.
+  **not** linked by `attemptOf`, which is for interrupted and stopped steps only.
 - Records still buffered when the process died are lost, and nothing warns about it: the run has
   no `end` and may show fewer steps than it ran.
 
