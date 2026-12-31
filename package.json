@@ -1,6 +1,7 @@
 {
   "name": "@noetaris/harness-recorder",
   "version": "0.2.1",
+  "license": "MIT",
   "description": "Step recorder and trace stores for @noetaris/harness playback",
   "type": "module",
   "repository": {
